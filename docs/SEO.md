@@ -1,0 +1,2 @@
+# Canonical metadata
+The source base URL creates internal prefixes, nine canonical routes, individual titles/descriptions, Open Graph title/description and sitemap. Custom 404 has noindex and no canonical. A curve query initializes the motion bench but canonical remains the bench URL. Maintain stable study IDs. Avoid actual company, real client, film credits, media rights claims or commercial service schema: the studio is fictional.
