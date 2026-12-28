@@ -1,0 +1,59 @@
+// Actual Chrome CDP checks. Never installs a browser or sends external data.
+import {spawn,spawnSync} from 'node:child_process';
+import {createServer} from 'node:http';
+import {readFile,mkdtemp,rm,stat} from 'node:fs/promises';
+import {tmpdir} from 'node:os';
+import {resolve,join,extname} from 'node:path';
+import assert from 'node:assert/strict';
+const site=resolve(process.argv[2]||'site'),content=JSON.parse(await readFile(new URL('../src/content.json',import.meta.url),'utf8')),prefix=new URL(content.base).pathname;
+const chrome=process.env.BROWSER||'chromium',version=spawnSync(chrome,['--version'],{encoding:'utf8'});assert.equal(version.status,0,'Existing Chrome required; no installer is used.');
+const types={'.html':'text/html; charset=utf-8','.css':'text/css; charset=utf-8','.mjs':'text/javascript; charset=utf-8','.svg':'image/svg+xml','.xml':'application/xml','.txt':'text/plain'};
+const server=createServer(async(req,res)=>{try{const url=new URL(req.url,'http://localhost');if(req.method!=='GET'||!url.pathname.startsWith(prefix))throw Error('Invalid request');const relative=decodeURIComponent(url.pathname.slice(prefix.length));let path=resolve(site,relative);assert.ok(path===site||path.startsWith(site+'/'));let code=200;if(url.pathname.endsWith('/favicon.ico')){res.writeHead(204);res.end();return}try{if((await stat(path)).isDirectory())path=join(path,'index.html');await stat(path)}catch{path=join(site,'404.html');code=404}const value=await readFile(path);res.writeHead(code,{'Content-Type':types[extname(path)]||'application/octet-stream','Cache-Control':'no-store','X-Content-Type-Options':'nosniff'});res.end(value)}catch{res.writeHead(400);res.end()}});
+await new Promise((r,j)=>{server.once('error',j);server.listen(0,'127.0.0.1',r)});
+const base='http://127.0.0.1:'+server.address().port+prefix,profile=await mkdtemp(join(tmpdir(),'interval-motion-browser-'));
+const chromeProcess=spawn(chrome,['--headless','--disable-gpu','--no-first-run','--disable-background-networking','--remote-debugging-port=0','--remote-debugging-address=127.0.0.1','--user-data-dir='+profile,'about:blank'],{stdio:'ignore'});
+const sleep=ms=>new Promise(r=>setTimeout(r,ms));let ws,seq=0;const pending=new Map(),errors=[],external=[],failed=[],downloads=[];
+const request=(method,params={})=>new Promise((r,j)=>{const id=++seq,timer=setTimeout(()=>{pending.delete(id);j(Error('CDP timeout '+method))},20000);pending.set(id,{r,j,timer});ws.send(JSON.stringify({id,method,params}))});
+const evaluate=async expression=>{const response=await request('Runtime.evaluate',{expression,awaitPromise:true,returnByValue:true});if(response.exceptionDetails)throw Error(response.exceptionDetails.exception?.description??response.exceptionDetails.text);return response.result.value};
+const operations=Object.freeze({
+ ready:'function(pathname,search){return document.readyState==="complete"&&location.pathname===pathname&&location.search===search}',
+ point:'function(selector){const el=document.querySelector(selector);if(!el||el.hidden)throw Error("No visible target");el.scrollIntoView({block:"center",behavior:"instant"});const b=el.getBoundingClientRect();return {x:b.x+b.width/2,y:b.y+b.height/2}}',
+ enter:'function(selector,value){const el=document.querySelector(selector);if(!el)throw Error("No input");el.value=value;el.dispatchEvent(new Event("input",{bubbles:true}));el.dispatchEvent(new Event("change",{bubbles:true}))}'
+});
+async function invoke(op,...args){assert.ok(Object.hasOwn(operations,op));const global=await request('Runtime.evaluate',{expression:'globalThis'}),objectId=global.result.objectId;assert.ok(objectId);try{const result=await request('Runtime.callFunctionOn',{objectId,functionDeclaration:operations[op],arguments:args.map(value=>({value})),awaitPromise:true,returnByValue:true});if(result.exceptionDetails)throw Error(result.exceptionDetails.exception?.description??result.exceptionDetails.text);return result.result.value}finally{await request('Runtime.releaseObject',{objectId})}}
+async function navigate(path){await request('Page.navigate',{url:base+path});const dest=new URL(base+path);for(let n=0;n<100;n++){if(await invoke('ready',dest.pathname,dest.search))return;await sleep(50)}throw Error('Navigation timeout '+path)}
+async function viewport(width,reduced){await request('Emulation.setDeviceMetricsOverride',{width,height:900,deviceScaleFactor:1,mobile:false});await request('Emulation.setEmulatedMedia',{features:[{name:'prefers-reduced-motion',value:reduced?'reduce':'no-preference'}]})}
+async function click(selector){const p=await invoke('point',selector);await request('Input.dispatchMouseEvent',{type:'mousePressed',x:p.x,y:p.y,button:'left',buttons:1,clickCount:1});await request('Input.dispatchMouseEvent',{type:'mouseReleased',x:p.x,y:p.y,button:'left',buttons:0,clickCount:1})}
+async function tap(selector){const p=await invoke('point',selector);await request('Emulation.setTouchEmulationEnabled',{enabled:true,maxTouchPoints:1});try{await request('Input.dispatchTouchEvent',{type:'touchStart',touchPoints:[{x:p.x,y:p.y,id:1}]});await request('Input.dispatchTouchEvent',{type:'touchEnd',touchPoints:[]});await sleep(180)}finally{await request('Emulation.setTouchEmulationEnabled',{enabled:false})}}
+async function key(key,code=key){await request('Input.dispatchKeyEvent',{type:'rawKeyDown',key,code});await request('Input.dispatchKeyEvent',{type:'keyUp',key,code})}
+try{
+ let port;for(let i=0;i<100;i++){try{port=(await readFile(join(profile,'DevToolsActivePort'),'utf8')).split('\n')[0];break}catch{if(chromeProcess.exitCode!==null)break;await sleep(100)}}assert.ok(port,'Existing Chrome could not start.');
+ let target;for(let i=0;i<100;i++){try{target=(await(await fetch('http://127.0.0.1:'+port+'/json/list')).json()).find(t=>t.type==='page');if(target)break}catch{}await sleep(100)}assert.ok(target?.webSocketDebuggerUrl);
+ ws=new WebSocket(target.webSocketDebuggerUrl);await new Promise((r,j)=>{ws.addEventListener('open',r,{once:true});ws.addEventListener('error',j,{once:true})});
+ ws.addEventListener('message',e=>{const m=JSON.parse(e.data);if(m.id){const p=pending.get(m.id);if(p){clearTimeout(p.timer);pending.delete(m.id);m.error?p.j(Error(m.error.message)):p.r(m.result)}return}if(m.method==='Runtime.exceptionThrown')errors.push(m.params.exceptionDetails.exception?.description??m.params.exceptionDetails.text);if(m.method==='Runtime.consoleAPICalled'&&m.params.type==='error')errors.push(m.params.args.map(x=>x.description??x.value).join(' '));if(m.method==='Network.requestWillBeSent'){const u=m.params.request.url;if(!u.startsWith(base)&&u!=='about:blank'&&!u.startsWith('data:'))external.push(u)}if(m.method==='Network.responseReceived'&&m.params.response.status>=400&&!m.params.response.url.endsWith('/missing-sample-route/'))failed.push(m.params.response.url);if(m.method==='Browser.downloadWillBegin'||m.method==='Page.downloadWillBegin')downloads.push(m.params.url)});
+ for(const d of ['Page','Runtime','Network'])await request(d+'.enable');await request('Browser.setDownloadBehavior',{behavior:'deny',eventsEnabled:true});
+ const pages=['','studies/',...content.studies.map(e=>'studies/'+e.id+'/'),'bench/','about/','privacy/','404.html'];let cases=0;
+ for(const width of [930,390,320])for(const reduced of [false,true]){await viewport(width,reduced);for(const route of pages){await navigate(route);const state=await evaluate('(async()=>{const loaded=await Promise.all([...document.images].map(async i=>{try{await i.decode();return i.naturalWidth>0}catch{return false}}));return {width:innerWidth,scroll:document.documentElement.scrollWidth,reduced:matchMedia("(prefers-reduced-motion: reduce)").matches,images:loaded.every(Boolean),h1:document.querySelectorAll("h1").length,main:!!document.querySelector("main#main")}})()');assert.equal(state.width,width);assert.ok(state.scroll<=width+1,route+' overflow '+state.scroll);assert.equal(state.reduced,reduced);assert.ok(state.images&&state.main&&state.h1===1);cases++}}
+ await viewport(930,false);await navigate('bench/');
+ const summary=()=>evaluate("document.querySelector('[data-summary]').textContent"),output=()=>evaluate("document.querySelector('[data-output-value]').textContent"),status=()=>evaluate("document.querySelector('[data-status]').textContent");
+ assert.match(await summary(),/Linear.*input 0%.*output 0%/);
+ await invoke('enter','#curve','ease-in');await invoke('enter','#progress','50');
+ assert.equal(await output(),'31.54%');assert.deepEqual(await evaluate("['[data-graph-dot]','[data-linear-dot]','[data-eased-dot]'].map(s=>document.querySelector(s).getAttribute('cx'))"),['200','300','203.99']);
+ assert.equal(await evaluate("document.querySelector('[data-graph-dot]').getAttribute('cy')"),'204.31');
+ await evaluate("document.querySelector('#progress').focus()");await request('Input.dispatchKeyEvent',{type:'rawKeyDown',key:'ArrowRight',code:'ArrowRight',windowsVirtualKeyCode:39,nativeVirtualKeyCode:39});await request('Input.dispatchKeyEvent',{type:'keyUp',key:'ArrowRight',code:'ArrowRight',windowsVirtualKeyCode:39,nativeVirtualKeyCode:39});assert.equal(await evaluate("document.querySelector('#progress').value"),'51');
+ await invoke('enter','#duration','3000');await invoke('enter','#progress','0');await click('[data-play]');
+ for(let i=0;i<100&&Number(await evaluate("document.querySelector('#progress').value"))<5;i++)await sleep(35);
+ assert.ok(Number(await evaluate("document.querySelector('#progress').value"))>=5);assert.equal(await evaluate("document.querySelector('[data-play]').textContent"),'Pause');await click('[data-play]');
+ const stopped=await summary();await sleep(200);assert.equal(await summary(),stopped);assert.match(await status(),/Paused/);
+ await invoke('enter','#duration','300');await invoke('enter','#progress','0');await click('[data-play]');
+ for(let i=0;i<100&&(await status()).includes('Playing');i++)await sleep(35);
+ assert.match(await status(),/complete/);assert.equal(await output(),'100%');assert.equal(await evaluate("document.querySelector('[data-play]').textContent"),'Play once');
+ await click('[data-reset]');assert.match(await summary(),/Linear.*input 0%.*output 0%/);
+ await navigate('bench/?curve=ease-out');await invoke('enter','#progress','50');assert.equal(await output(),'68.46%');
+ await viewport(390,true);for(let i=0;i<100&&!(await evaluate("document.querySelector('[data-play]').disabled"));i++)await sleep(30);assert.equal(await evaluate("document.querySelector('[data-play]').disabled"),true);assert.match(await status(),/Reduced motion/);
+ await invoke('enter','#progress','75');assert.match(await summary(),/input 75%/);await tap('[data-reset]');assert.equal(await output(),'0%');assert.equal(await evaluate("document.querySelector('[data-play]').disabled"),true);
+ assert.equal(await evaluate('localStorage.length'),0);assert.equal(await evaluate('sessionStorage.length'),0);
+ await navigate('');await click('[data-menu]');assert.equal(await evaluate("document.querySelector('[data-menu]').getAttribute('aria-expanded')"),'true');await key('Escape');assert.equal(await evaluate("document.querySelector('[data-menu]').getAttribute('aria-expanded')"),'false');
+ await navigate('missing-sample-route/');assert.match(await evaluate("document.querySelector('h1').textContent"),/Outside the interval/);
+ assert.deepEqual(errors,[]);assert.deepEqual(external,[]);assert.deepEqual(downloads,[]);assert.deepEqual(failed,[]);console.log('PASS '+cases+' actual responsive route/motion checks; computed curve/track coordinates, manual native keyboard, explicit playback/pause/complete, reduced-motion disable and touch reset, no storage.');
+}finally{ws?.close();chromeProcess.kill('SIGTERM');await new Promise(r=>{if(chromeProcess.exitCode!==null)r();else{chromeProcess.once('exit',r);setTimeout(r,2000)}});await rm(profile,{recursive:true,force:true,maxRetries:8,retryDelay:100});await new Promise(r=>server.close(r))}
