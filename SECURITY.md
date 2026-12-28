@@ -1,0 +1,2 @@
+# Security
+Static silent visual studio, no backend, credentials, external connections, audio/video, media upload/download, storage, user text, form submissions or real commerce. Query curve is allowlisted and model values bounded. SVG positions are numeric model values; source content is escaped. CSP blocks forms, connections and objects; original SVG structural tests reject embedded/nonlocal content and handlers. Use private vulnerability reporting for actual defects with synthetic steps; do not include private data or weaken checks.
