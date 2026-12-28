@@ -1,0 +1,2 @@
+# Contributing
+Author independent original geometric studies and accurate mathematical descriptions. Keep the fictional disclosure, no autoplay, reduced-motion cancellation, manual alternative and local-only model. Avoid music/audio, borrowed imagery, media uploads, real claims, external service or credentials. Regenerate and run all tests, reporting actual browser evidence separately from synthetic checks.
