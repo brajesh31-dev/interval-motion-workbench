@@ -1,0 +1,9 @@
+{
+ "base":"https://brajesh31-dev.github.io/interval-motion-workbench/",
+ "studies":[
+ {"id":"linear","number":"01","title":"Constant Interval","curve":"Linear","summary":"A fictional visual study of equal movement over equal input time.","reading":"The rectangular marks are evenly spaced. The line keeps a constant slope, so the moving study shape reaches equal positions at equal time intervals. Compare the halfway frame to the other curves."},
+ {"id":"ease-in","number":"02","title":"Gathering Pace","curve":"Ease in","summary":"A fictional study of visual emphasis gathering toward the later interval.","reading":"The first markers stay close together while the later markers spread apart. The output begins slowly and changes more quickly as time proceeds. No footage or real motion capture is supplied."},
+ {"id":"ease-out","number":"03","title":"Settle Into Place","curve":"Ease out","summary":"A fictional study where visual emphasis arrives early and then settles.","reading":"The first markers are farther apart; later markers close in. The graph describes a synthetic normalized timing curve, not a measurement or performance claim about real objects."},
+ {"id":"ease-in-out","number":"04","title":"Between Two Pauses","curve":"Ease in out","summary":"A fictional study of a quiet beginning, wider central intervals and a quiet end.","reading":"The middle sequence is more open and the endpoints sit close. The curve combines a slower beginning and end with a faster middle; the visual result can be explored by manual scrub without animation."}
+ ]
+}
